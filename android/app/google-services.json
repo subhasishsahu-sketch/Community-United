@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "461355910281",
+    "project_id": "community-united-54e9d",
+    "storage_bucket": "community-united-54e9d.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:461355910281:android:165e9ab57180a4619eb258",
+        "android_client_info": {
+          "package_name": "com.example.community_united"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBU9Q3EQD0f6UlrpSlLXvNbA4g_GPN6bts"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
