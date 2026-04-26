@@ -1,9 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-
-import '../services/emergency_service.dart';
-import '../services/location_service.dart';
+import 'package:geolocator/geolocator.dart';
 
 class MapScreen extends StatefulWidget {
   const MapScreen({super.key});
@@ -13,152 +12,184 @@ class MapScreen extends StatefulWidget {
 }
 
 class _MapScreenState extends State<MapScreen> {
-  final EmergencyService emergencyService = EmergencyService();
-  final LocationService locationService = LocationService();
+  LatLng? _userLocation;
+  final Distance _distance = const Distance();
 
-  bool _veryNearAlertShown = false;
+  // ---------------------------
+  // GET USER LOCATION
+  // ---------------------------
+  Future<void> _getUserLocation() async {
+    bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    if (!serviceEnabled) return;
 
-  // Marker color by emergency type
-  BitmapDescriptor _markerColor(String type) {
-    switch (type.toLowerCase()) {
+    LocationPermission permission =
+        await Geolocator.checkPermission();
+
+    if (permission == LocationPermission.denied) {
+      permission = await Geolocator.requestPermission();
+    }
+
+    Position position = await Geolocator.getCurrentPosition(
+        desiredAccuracy: LocationAccuracy.high);
+
+    setState(() {
+      _userLocation =
+          LatLng(position.latitude, position.longitude);
+    });
+  }
+
+  // ---------------------------
+  // DISTANCE LABEL
+  // ---------------------------
+  String _distanceLabel(double km) {
+    if (km <= 1) return "Very Near";
+    if (km <= 3) return "Near";
+    return "Far";
+  }
+
+  Color _markerColor(String type) {
+    switch (type) {
       case 'fire':
-        return BitmapDescriptor.defaultMarkerWithHue(
-          BitmapDescriptor.hueRed,
-        );
+        return Colors.red;
       case 'medical':
-        return BitmapDescriptor.defaultMarkerWithHue(
-          BitmapDescriptor.hueAzure,
-        );
+        return Colors.blue;
       case 'accident':
-        return BitmapDescriptor.defaultMarkerWithHue(
-          BitmapDescriptor.hueOrange,
-        );
+        return Colors.orange;
       default:
-        return BitmapDescriptor.defaultMarker;
+        return Colors.black;
     }
   }
 
   @override
+  void initState() {
+    super.initState();
+    _getUserLocation();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    if (_userLocation == null) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Nearby Emergencies'),
+        title: const Text("Nearby Emergencies"),
         centerTitle: true,
       ),
-
-      // STEP 1 — GET USER LOCATION
-      body: FutureBuilder(
-        future: locationService.getCurrentLocation(),
-        builder: (context, userSnapshot) {
-          if (!userSnapshot.hasData) {
-            return const Center(child: CircularProgressIndicator());
+      body: StreamBuilder<QuerySnapshot>(
+        stream: FirebaseFirestore.instance
+            .collection('emergencies')
+            .where('status', isEqualTo: 'active')
+            .snapshots(),
+        builder: (context, snapshot) {
+          if (!snapshot.hasData) {
+            return const Center(
+              child: CircularProgressIndicator(),
+            );
           }
 
-          final userPos = userSnapshot.data!;
+          List<Marker> markers = [];
 
-          // STEP 2 — LISTEN TO EMERGENCIES
-          return StreamBuilder<QuerySnapshot>(
-            stream: emergencyService.getActiveEmergencies(),
-            builder: (context, snapshot) {
-              if (!snapshot.hasData) {
-                return const Center(child: CircularProgressIndicator());
-              }
+          // USER LOCATION MARKER
+          markers.add(
+            Marker(
+              point: _userLocation!,
+              width: 60,
+              height: 60,
+              child: const Icon(
+                Icons.my_location,
+                color: Colors.green,
+                size: 35,
+              ),
+            ),
+          );
 
-              final Set<Marker> markers = {};
+          // EMERGENCY MARKERS
+          for (var doc in snapshot.data!.docs) {
+            final data = doc.data() as Map<String, dynamic>;
 
-              // USER LOCATION MARKER (BLUE)
-              markers.add(
-                Marker(
-                  markerId: const MarkerId('user_location'),
-                  position: LatLng(
-                    userPos.latitude,
-                    userPos.longitude,
-                  ),
-                  icon: BitmapDescriptor.defaultMarkerWithHue(
-                    BitmapDescriptor.hueBlue,
-                  ),
-                  infoWindow: const InfoWindow(
-                    title: 'You are here',
-                  ),
-                ),
-              );
+            double lat = data['latitude'];
+            double lng = data['longitude'];
+            String type = data['type'];
 
-              // LOOP THROUGH EMERGENCIES
-              for (var doc in snapshot.data!.docs) {
-                final data = doc.data() as Map<String, dynamic>;
+            final LatLng emergencyLocation =
+                LatLng(lat, lng);
 
-                final double distanceKm =
-                    locationService.calculateDistance(
-                  userPos.latitude,
-                  userPos.longitude,
-                  data['latitude'],
-                  data['longitude'],
-                );
+            double meters = _distance(
+                _userLocation!, emergencyLocation);
 
-                // STEP 6.1 — IGNORE FAR EMERGENCIES (> 3 km)
-                if (distanceKm > 3) continue;
+            double km = meters / 1000;
 
-                // STEP 6.3 — AUTO ALERT IF VERY NEAR (≤ 1 km)
-                if (distanceKm <= 1 && !_veryNearAlertShown) {
-                  _veryNearAlertShown = true;
-
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    showDialog(
+            markers.add(
+              Marker(
+                point: emergencyLocation,
+                width: 70,
+                height: 70,
+                child: GestureDetector(
+                  onTap: () {
+                    showModalBottomSheet(
                       context: context,
-                      builder: (context) => AlertDialog(
-                        title: const Text('🚨 Emergency Nearby'),
-                        content: const Text(
-                          'An emergency is within 1 km of your location.\n'
-                          'If you are safe, please consider helping.',
+                      builder: (_) => Container(
+                        padding:
+                            const EdgeInsets.all(16),
+                        height: 180,
+                        child: Column(
+                          crossAxisAlignment:
+                              CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              type.toUpperCase(),
+                              style: const TextStyle(
+                                fontSize: 18,
+                                fontWeight:
+                                    FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              "${km.toStringAsFixed(2)} km away",
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              _distanceLabel(km),
+                              style: const TextStyle(
+                                color: Colors.red,
+                                fontWeight:
+                                    FontWeight.bold,
+                              ),
+                            ),
+                          ],
                         ),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.pop(context),
-                            child: const Text('OK'),
-                          ),
-                        ],
                       ),
                     );
-                  });
-                }
-
-                // DISTANCE LABEL
-                String label =
-                    distanceKm <= 1 ? 'Very Near' : 'Near';
-
-                // ADD EMERGENCY MARKER
-                markers.add(
-                  Marker(
-                    markerId: MarkerId(doc.id),
-                    position: LatLng(
-                      data['latitude'],
-                      data['longitude'],
-                    ),
-                    icon: _markerColor(data['type']),
-                    infoWindow: InfoWindow(
-                      title:
-                          '${data['type'].toString().toUpperCase()} • $label',
-                      snippet:
-                          '${(distanceKm * 1000).toStringAsFixed(0)} meters away',
-                    ),
+                  },
+                  child: Icon(
+                    Icons.location_on,
+                    color: _markerColor(type),
+                    size: 40,
                   ),
-                );
-              }
-
-              // STEP 3 — SHOW MAP
-              return GoogleMap(
-                initialCameraPosition: CameraPosition(
-                  target: LatLng(
-                    userPos.latitude,
-                    userPos.longitude,
-                  ),
-                  zoom: 13,
                 ),
-                markers: markers,
-                myLocationEnabled: true,
-                myLocationButtonEnabled: true,
-              );
-            },
+              ),
+            );
+          }
+
+          return FlutterMap(
+            options: MapOptions(
+              initialCenter: _userLocation!,
+              initialZoom: 15,
+            ),
+            children: [
+              TileLayer(
+                urlTemplate:
+                    "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+                userAgentPackageName:
+                    "com.example.community_united",
+              ),
+              MarkerLayer(markers: markers),
+            ],
           );
         },
       ),
